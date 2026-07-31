@@ -71,6 +71,8 @@ class Comparison:
     aspects_text: str
     aspects_hash: str
     countersigned: bool
+    text_submitter: Address
+    texts_countersigned: bool
     text_a: str
     text_b: str
     hash_a: str
@@ -108,6 +110,8 @@ class TextEquivalenceVerifier(gl.Contract):
         choosing dimensions that force it."""
         if comparison_id in self.comparisons:
             raise gl.vm.UserError("comparison exists")
+        if aspects_text.strip() == "":
+            raise gl.vm.UserError("at least one non-whitespace aspect required")
 
         canonical = _canonical_aspects(aspects_text)
         aspects = canonical.split("\n")
@@ -121,6 +125,8 @@ class TextEquivalenceVerifier(gl.Contract):
             aspects_text=canonical,
             aspects_hash=aspects_hash,
             countersigned=False,
+            text_submitter=Address("0x0000000000000000000000000000000000000000"),
+            texts_countersigned=False,
             text_a="",
             text_b="",
             hash_a="",
@@ -146,10 +152,9 @@ class TextEquivalenceVerifier(gl.Contract):
 
     @gl.public.write
     def submit_texts(self, comparison_id: str, text_a: str, text_b: str) -> None:
-        """Either party submits the two texts to be compared. Texts are stored
-        inline and their hashes fixed, so neither can be swapped before the
-        verdict is read. Whoever submits, the aspects were already fixed by
-        both, so the submitter cannot tilt the comparison."""
+        """Either party proposes the exact two texts to be compared. The pair is
+        immutable once submitted and must be countersigned by the other party
+        before evaluation."""
         c = self._get_comparison(comparison_id)
         if gl.message.sender_address not in (c.opener, c.counterparty):
             raise gl.vm.UserError("only a party may submit texts")
@@ -157,12 +162,36 @@ class TextEquivalenceVerifier(gl.Contract):
             raise gl.vm.UserError("aspects not countersigned")
         if c.verdict != u256(V_PENDING):
             raise gl.vm.UserError("already settled")
+        if c.hash_a != "" or c.hash_b != "":
+            raise gl.vm.UserError("texts already submitted")
         if len(text_a) > MAX_TEXT_CHARS or len(text_b) > MAX_TEXT_CHARS:
             raise gl.vm.UserError("text exceeds size limit")
         c.text_a = text_a
         c.text_b = text_b
         c.hash_a = _digest(text_a)
         c.hash_b = _digest(text_b)
+        c.text_submitter = gl.message.sender_address
+        c.texts_countersigned = False
+
+    @gl.public.write
+    def countersign_texts(
+        self, comparison_id: str, hash_a: str, hash_b: str
+    ) -> None:
+        """The non-submitting party approves the exact submitted text hashes.
+        This keeps one party from unilaterally choosing the pair that receives
+        the verdict."""
+        c = self._get_comparison(comparison_id)
+        if gl.message.sender_address not in (c.opener, c.counterparty):
+            raise gl.vm.UserError("only a party may countersign texts")
+        if gl.message.sender_address == c.text_submitter:
+            raise gl.vm.UserError("submitter cannot countersign texts")
+        if c.hash_a == "" or c.hash_b == "":
+            raise gl.vm.UserError("texts not submitted")
+        if c.texts_countersigned:
+            raise gl.vm.UserError("texts already countersigned")
+        if hash_a != c.hash_a or hash_b != c.hash_b:
+            raise gl.vm.UserError("text hash mismatch")
+        c.texts_countersigned = True
 
     # ------------------------------------------------------------- evaluate
 
@@ -175,6 +204,8 @@ class TextEquivalenceVerifier(gl.Contract):
             raise gl.vm.UserError("already settled")
         if c.hash_a == "" or c.hash_b == "":
             raise gl.vm.UserError("texts not submitted")
+        if not c.texts_countersigned:
+            raise gl.vm.UserError("texts not countersigned")
 
         aspects = c.aspects_text.split("\n")
         text_a = c.text_a
@@ -297,6 +328,8 @@ Reply with JSON only, no prose:
             "aspects": c.aspects_text,
             "aspects_hash": c.aspects_hash,
             "countersigned": c.countersigned,
+            "text_submitter": str(c.text_submitter),
+            "texts_countersigned": c.texts_countersigned,
             "hash_a": c.hash_a,
             "hash_b": c.hash_b,
             "verdict": int(c.verdict),
