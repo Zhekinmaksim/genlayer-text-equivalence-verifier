@@ -51,15 +51,16 @@ def _canonical_aspects(aspects_text: str) -> str:
     return "\n".join([ln for ln in lines if ln])
 
 
-def _exec_prompt_json(prompt: str) -> dict[str, typing.Any]:
-    """Use structured JSON output when available, otherwise parse text JSON."""
-    try:
-        parsed = gl.nondet.exec_prompt(prompt, response_format="json")
-    except TypeError:
-        parsed = gl.nondet.exec_prompt(prompt)
+def _json_object(parsed: typing.Any) -> dict[str, typing.Any]:
+    """Normalize structured or text JSON without hiding the nondet call."""
     if isinstance(parsed, str):
         cleaned = parsed.replace("```json", "").replace("```", "").strip()
-        return json.loads(cleaned)
+        try:
+            return json.loads(cleaned)
+        except Exception:
+            return {}
+    if not isinstance(parsed, dict):
+        return {}
     return parsed
 
 
@@ -249,7 +250,8 @@ If an aspect cannot be decided from the texts alone, treat it as not equivalent.
 Reply with JSON only, no prose:
 {{"eq": [<one 0 or 1 per aspect, in order; 1 = equivalent>]}}"""
 
-            parsed = _exec_prompt_json(prompt)
+            raw = _json_object(gl.nondet.exec_prompt(prompt, response_format="json"))
+            parsed = raw if "eq" in raw else {"eq": []}
             vector = [1 if int(x) == 1 else 0 for x in parsed["eq"]]
             if len(vector) != len(aspects):
                 raise gl.vm.UserError("aspect count mismatch")
